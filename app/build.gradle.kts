@@ -11,8 +11,8 @@ android {
         applicationId = "app.hermes.webapps"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 7
+        versionName = "1.5"
     }
     buildTypes {
         release {

@@ -89,6 +89,9 @@ class WebActivity : Activity() {
     /** while a video is fullscreen the page is shown in a separate view; touches must go there, not to the hidden WebView */
     private fun target(): View = custom ?: web
     private var defaultUa = ""
+    private var blocked = 0
+    private val pageHost: String? get() = try { Uri.parse(web.url ?: app.url).host } catch (_: Exception) { null }
+    private fun appHost(): String? = try { Uri.parse(app.url).host } catch (_: Exception) { null }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -106,7 +109,7 @@ class WebActivity : Activity() {
         super.onNewIntent(i)
         setIntent(i)
         val a = resolveApp(i) ?: return
-        if (a.id != app.id) {
+        if (a.id != app.id || a.url != app.url) {
             app = a; applySettings(); decorate(); showSplash(); load(app.url)
             cx = root.width / 2f; cy = root.height / 2f; cursor.px = cx; cursor.py = cy
         }
@@ -115,7 +118,7 @@ class WebActivity : Activity() {
     private fun resolveApp(i: Intent): WebApp? {
         Apps.get(this, i.getStringExtra("id"))?.let { return it }
         val d = i.dataString ?: i.getStringExtra("url") ?: return null
-        val u = Fetcher.normalize(d)
+        val u = Fetcher.webUrl(d) ?: return null
         return Apps.all(this).firstOrNull { it.url == u } ?: WebApp("tmp", Uri.parse(u).host ?: "Web", u, "", 0xFF203050.toInt())
     }
 
@@ -135,7 +138,8 @@ class WebActivity : Activity() {
         s.domStorageEnabled = true
         s.databaseEnabled = true
         s.mediaPlaybackRequiresUserGesture = false
-        s.javaScriptCanOpenWindowsAutomatically = true
+        Shield.load(this)
+        s.javaScriptCanOpenWindowsAutomatically = false
         s.setSupportMultipleWindows(true)
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         s.useWideViewPort = true
@@ -144,9 +148,19 @@ class WebActivity : Activity() {
         s.setSupportZoom(false)
         s.cacheMode = WebSettings.LOAD_DEFAULT
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, !app.shield)
 
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): android.webkit.WebResourceResponse? {
+                if (!app.shield) return null
+                Shield.await()
+                val host = r.url.host
+                if (!Shield.isBlocked(host, appHost()) || (r.isForMainFrame && Shield.sameSite(host, pageHost))) return null
+                blocked++; Shield.blockedTotal.incrementAndGet()
+                android.util.Log.d("Shield", "blocked " + host)
+                val body = if (r.isForMainFrame) "<html><body style='background:#0b1020;color:#fff;font-family:sans-serif;text-align:center;padding-top:22vh'><h1 style='font-weight:300'>Blocked by the privacy shield</h1><p style='color:#9fb4c4;font-size:22px'>$host is an advertising or tracking address.</p><p style='color:#6f8294;font-size:18px'>Press Back to return.</p></body></html>" else ""
+                return android.webkit.WebResourceResponse(if (r.isForMainFrame) "text/html" else "text/plain", "utf-8", 403, "Blocked", emptyMap(), java.io.ByteArrayInputStream(body.toByteArray()))
+            }
             override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
                 val u = r.url.toString()
                 if (u.startsWith("http://") || u.startsWith("https://") || u.startsWith("about:") || u.startsWith("data:") || u.startsWith("blob:")) return false
@@ -159,6 +173,16 @@ class WebActivity : Activity() {
                 if (r.isForMainFrame) showError(r.url.toString(), e.description.toString())
             }
         }
+        // what a site's service worker asks for does not pass by the page's own client
+        android.webkit.ServiceWorkerController.getInstance().setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {
+            override fun shouldInterceptRequest(r: WebResourceRequest): android.webkit.WebResourceResponse? {
+                if (!app.shield) return null
+                Shield.await()
+                if (!Shield.isBlocked(r.url.host, appHost())) return null
+                blocked++; Shield.blockedTotal.incrementAndGet()
+                return android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+            }
+        })
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(v: WebView, p: Int) { setBar(p / 100f); if (p >= 70) hideSplash() }
             override fun onShowCustomView(v: View, cb: CustomViewCallback) {
@@ -177,10 +201,17 @@ class WebActivity : Activity() {
                 if (ok.isNotEmpty()) r.grant(ok.toTypedArray()) else r.deny()
             }
             override fun onCreateWindow(v: WebView, dialog: Boolean, gesture: Boolean, msg: android.os.Message): Boolean {
-                // pop-ups open in the same app window
+                // pop-ups open in the same app window, but with the shield on only when the user caused them and they stay on the same site
                 val t = WebView(this@WebActivity)
+                fun route(u: String?) {
+                    if (u.isNullOrBlank() || u == "about:blank") return
+                    val host = try { Uri.parse(u).host } catch (_: Exception) { null }
+                    if (app.shield && (!gesture || !Shield.sameSite(host, pageHost) || Shield.isBlocked(host, appHost()))) { blocked++; Shield.blockedTotal.incrementAndGet(); flash("Pop-up blocked"); return }
+                    web.loadUrl(u)
+                }
                 t.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest): Boolean { web.loadUrl(r.url.toString()); return true }
+                    override fun shouldOverrideUrlLoading(w: WebView, r: WebResourceRequest): Boolean { route(r.url.toString()); return true }
+                    override fun onPageStarted(w: WebView, url: String, f: Bitmap?) { route(url); w.stopLoading() }
                 }
                 (msg.obj as WebView.WebViewTransport).webView = t
                 msg.sendToTarget()
@@ -256,6 +287,8 @@ class WebActivity : Activity() {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome Safari/537.36"
         else ua.replace("; wv", "").replace("Version/4.0 ", "")
         cursor.on = app.cursor
+        web.settings.javaScriptCanOpenWindowsAutomatically = !app.shield
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, !app.shield)
         cursor.invalidate()
     }
 
@@ -496,6 +529,7 @@ class WebActivity : Activity() {
             items += Item("Fullscreen keys: " + (if (fsPointer) "pointer" else "remote (OK = play / pause)") + "  (switch)") { fsPointer = !fsPointer; flash(if (fsPointer) "Pointer on" else "OK  play / pause     \u25C0 \u25B6  seek 10 s", 2200) }
             items += Item("Leave fullscreen") { leaveCustom() }
         }
+        items += Item("Privacy shield (ads, trackers, pop-ups): " + (if (app.shield) Shield.state() + "  ·  $blocked blocked" else "Off")) { app.shield = !app.shield; save(); applySettings(); Toast.makeText(this, if (app.shield) "Privacy shield on" else "Privacy shield off", Toast.LENGTH_SHORT).show(); web.reload() }
         items += Item("Reload") { if (failedUrl != null) load(failedUrl!!) else web.reload() }
         items += Item("Go to the start page") { load(app.url) }
         items += Item("Open another address…") { askAddress() }
@@ -512,7 +546,7 @@ class WebActivity : Activity() {
     private fun askAddress() {
         val et = EditText(this).apply { setSingleLine(true); setText(web.url ?: app.url); setSelectAllOnFocus(true); inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI }
         menu = dlg().setTitle("Open address").setView(et)
-            .setPositiveButton("Go") { _, _ -> load(Fetcher.normalize(et.text.toString())) }
+            .setPositiveButton("Go") { _, _ -> Fetcher.webUrl(et.text.toString())?.let { load(it) } ?: Toast.makeText(this, "That doesn't look like a web address", Toast.LENGTH_LONG).show() }
             .setNegativeButton("Cancel", null).show()
     }
 }

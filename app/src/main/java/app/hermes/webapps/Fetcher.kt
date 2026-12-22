@@ -42,6 +42,14 @@ object Fetcher {
         return s
     }
 
+    /** the address of a web page, or null: "javascript:", "file:" and the like are never opened */
+    fun webUrl(input: String): String? {
+        val s = normalize(input)
+        val u = try { java.net.URI(s.substringBefore('?').substringBefore('#').replace("|", "%7C")) } catch (e: Exception) { return try { URL(s).takeIf { it.protocol == "https" || it.protocol == "http" }?.takeIf { it.host.isNotEmpty() }?.let { s } } catch (e: Exception) { null } }
+        val p = u.scheme?.lowercase(Locale.ROOT)
+        return if ((p == "https" || p == "http") && !u.rawAuthority.isNullOrEmpty()) s else null
+    }
+
     /** the site's name/icon is a convenience: if nothing can be read, the link is still added with a letter tile */
     fun basic(input: String): Draft {
         val u = URL(normalize(input))
@@ -70,21 +78,28 @@ object Fetcher {
         }.start()
     }
 
+    private const val MAX_BYTES = 2_000_000
+    private const val MAX_ANSWER = 2_800_000
     private var cookieUa: String? = null
     private var bridge: Bridge? = null
 
     private class Bridge(val web: WebView) {
-        private val results = java.util.concurrent.ConcurrentHashMap<Int, String>()
-        private val latches = java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.CountDownLatch>()
-        private var n = 0
-        @JavascriptInterface fun done(id: Int, data: String) { results[id] = data; latches[id]?.countDown() }
+        private val results = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val latches = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CountDownLatch>()
+        /** any page in the view can call this: only an answer to a question that is open, of a sane size, is taken, and once */
+        @JavascriptInterface fun done(id: String?, data: String?) {
+            val l = latches.remove(id ?: return) ?: return
+            if (data != null && data.length <= MAX_ANSWER) results[id] = data
+            l.countDown()
+        }
 
         /** downloads through the page itself (same cookies, same browser fingerprint), blocking the calling worker thread */
         fun fetch(url: String): Resp? {
-            val id = synchronized(this) { ++n }
+            val id = java.util.UUID.randomUUID().toString()
             val l = java.util.concurrent.CountDownLatch(1); latches[id] = l
             val js = "(function(){fetch(" + JSONObject.quote(url) + ",{credentials:'include'}).then(function(r){if(!r.ok)throw 0;return r.blob()})" +
-                ".then(function(b){var f=new FileReader();f.onload=function(){B.done($id,f.result)};f.readAsDataURL(b)}).catch(function(){B.done($id,'')})})()"
+                ".then(function(b){if(b.size>$MAX_BYTES)throw 0;return b})" +
+                ".then(function(b){var f=new FileReader();f.onload=function(){B.done('$id',f.result)};f.readAsDataURL(b)}).catch(function(){B.done('$id','')})})()"
             main.post { web.evaluateJavascript(js, null) }
             l.await(15, java.util.concurrent.TimeUnit.SECONDS)
             val d = results.remove(id); latches.remove(id)
@@ -100,6 +115,7 @@ object Fetcher {
         val holder = act.findViewById<ViewGroup>(android.R.id.content)
         val s = web.settings
         s.javaScriptEnabled = true; s.domStorageEnabled = true
+        s.allowFileAccess = false; s.allowContentAccess = false
         val chrome = Regex("Chrome/([0-9.]+)").find(s.userAgentString)?.groupValues?.get(1) ?: "124.0.0.0"
         val ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chrome Safari/537.36"
         s.userAgentString = ua
@@ -117,7 +133,9 @@ object Fetcher {
             try { holder.removeView(web); web.destroy() } catch (_: Exception) {}
             done(d, e)
         }
-        web.webViewClient = object : WebViewClient() {}
+        web.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, r: android.webkit.WebResourceRequest) = r.url.scheme != "https" && r.url.scheme != "http"
+        }
         web.loadUrl(url)
         val t0 = System.currentTimeMillis()
         val poll = object : Runnable {

@@ -16,7 +16,7 @@ To update, install the new APK over the old one: your web apps are kept, because
 ## Using it
 
 - **Add by link:** choose the **+** tile, type or paste an address, and check the preview (name, icon, whether a manifest was found).
-- **Add from your phone or computer:** the app shows an address like `http://<tv-ip>:8765` at the bottom; open it, paste the link, and the app appears on the TV. This avoids typing with a remote.
+- **Add from your phone or computer:** the app shows an address like `http://<tv-ip>:8765` at the bottom; open it, enter the code shown beside the address, paste the link, and the app appears on the TV. The code is new each time the app is opened, and the page works only while the app is on the screen. This avoids typing with a remote.
 - **Open:** OK on a tile. **Options:** hold OK on a tile (open, rename, pointer on/off, desktop/mobile layout, refresh name and icon, remove).
 - **Video in fullscreen:** OK plays or pauses, Left and Right seek 10 seconds, and a small badge shows what happened. Hold OK to switch to the pointer (for the site's own buttons), hold OK again to switch back. The play, pause, fast-forward and rewind keys of the remote work too. Players embedded from another site can only be played or paused, not seeked.
 - **In a web app:** the arrow keys move a mouse pointer and OK clicks (hold OK to drag). Pushing against a screen edge scrolls. Hold **Back** or press **INFO** for the menu (reload, start page, open another address, pointer, layout, zoom, close). Back goes back in history, then leaves the app. Turn the pointer off for sites made for TV, such as YouTube TV.
@@ -28,7 +28,13 @@ To update, install the new APK over the old one: your web apps are kept, because
 3. If the site blocks plain requests (Cloudflare and similar challenge pages), the page is loaded in a hidden WebView, which can pass the browser check, and its HTML and cookies are used instead.
 4. If nothing can be read, the link can still be added with the host name and a letter icon.
 
-The app also exposes a read-only provider (`content://app.hermes.webapps/...`) that lists web apps and icons, so a launcher can show each one as its own tile.
+The app also exposes a read-only provider (`content://app.hermes.webapps/...`) that lists web apps (names, colours and icons, not their links), so a launcher can show each one as its own tile.
+
+## Privacy shield
+
+On for every web app unless you turn it off (hold OK on a tile, or the menu inside a web app). Requests to known advertising, tracking and malware addresses are cancelled, pop-ups to other sites are dropped and third-party cookies are refused. A site's own address is never blocked.
+
+The list is [StevenBlack/hosts](https://github.com/StevenBlack/hosts). It is not part of this app: the TV fetches it from GitHub when the app is first opened and once a week after that. Until it is there, the shield says so.
 
 ## Build
 

@@ -22,55 +22,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.NetworkInterface
-import java.net.ServerSocket
-import java.net.Socket
-import java.net.URLDecoder
-
-/** A tiny web page on the TV's address, so a link can be pasted from a phone or computer instead of typed with a remote. */
-class PhoneServer(private val port: Int, private val names: () -> List<String>, private val onUrl: (String) -> String) {
-    private var ss: ServerSocket? = null
-
-    fun start() {
-        if (ss != null) return
-        Thread {
-            try {
-                val s = ServerSocket(port); ss = s
-                while (!s.isClosed) { val c = s.accept(); Thread { handle(c) }.start() }
-            } catch (_: Exception) { }
-        }.apply { isDaemon = true }.start()
-    }
-
-    fun stop() { try { ss?.close() } catch (_: Exception) {}; ss = null }
-
-    private fun handle(c: Socket) {
-        try {
-            c.soTimeout = 5000
-            val line = BufferedReader(InputStreamReader(c.getInputStream())).readLine() ?: return
-            val path = line.split(" ").getOrNull(1) ?: "/"
-            var msg = ""
-            if (path.startsWith("/add")) {
-                val u = path.substringAfter("url=", "").substringBefore('&')
-                if (u.isNotBlank()) msg = onUrl(URLDecoder.decode(u, "UTF-8"))
-            }
-            val list = names().joinToString("") { "<li>${it.replace("<", "&lt;")}</li>" }
-            val html = "<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1'><meta charset=utf-8><title>Web Apps</title>" +
-                "<style>body{font-family:-apple-system,sans-serif;background:#0b1020;color:#fff;max-width:560px;margin:0 auto;padding:28px}" +
-                "input{width:100%;box-sizing:border-box;font-size:18px;padding:14px;border-radius:12px;border:0;margin:8px 0}" +
-                "button{font-size:18px;padding:14px 22px;border:0;border-radius:12px;background:#4dd0e1;color:#06202a;font-weight:600}" +
-                ".m{background:#1b2a4a;border-radius:12px;padding:12px;margin:12px 0}li{margin:4px 0}h1{font-weight:300}</style></head><body>" +
-                "<h1>Web Apps on your TV</h1><form action=/add><input name=url placeholder='https://… or example.com' autofocus><button>Add to the TV</button></form>" +
-                (if (msg.isNotEmpty()) "<div class=m>${msg.replace("<", "&lt;")}</div>" else "") +
-                "<h3>On the TV now</h3><ul>$list</ul></body></html>"
-            val b = html.toByteArray()
-            val o = c.getOutputStream()
-            o.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray())
-            o.write(b); o.flush()
-        } catch (_: Exception) { } finally { try { c.close() } catch (_: Exception) {} }
-    }
-}
 
 class MainActivity : Activity() {
     private lateinit var grid: GridLayout
@@ -101,11 +53,12 @@ class MainActivity : Activity() {
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); handle(i) }
 
     private fun handle(i: Intent) {
-        i.getStringExtra("add_url")?.let { u -> i.removeExtra("add_url"); addUrl(u, auto = true) }
+        i.getStringExtra("add_url")?.let { u -> i.removeExtra("add_url"); addUrl(u, auto = false) }     // (another app asked: the user decides)
     }
 
     override fun onStart() {
         super.onStart()
+        Shield.load(this)
         refresh()
         server = PhoneServer(8765, { Apps.all(this).map { it.name } }) { u ->
             val msg = arrayOfNulls<String>(1)
@@ -113,9 +66,10 @@ class MainActivity : Activity() {
             runOnUiThread { addUrl(u, auto = true) { m -> msg[0] = m; latch.countDown() } }
             latch.await(25, java.util.concurrent.TimeUnit.SECONDS)
             msg[0] ?: "Still working on it, check the TV"
-        }.also { it.start() }
+        }
+        val code = server!!.also { it.start() }.code
         val ip = localIp()
-        addr.text = if (ip != null) "Paste links from your phone or computer:  http://$ip:8765      ·      Hold OK on a tile for options" else "Hold OK on a tile for options"
+        addr.text = if (ip != null) "Paste links from your phone or computer:  http://$ip:8765   code ${code.take(3)} ${code.drop(3)}      ·      Hold OK on a tile for options" else "Hold OK on a tile for options"
     }
 
     override fun onStop() { super.onStop(); server?.stop(); server = null }
@@ -180,15 +134,16 @@ class MainActivity : Activity() {
     private fun dlg() = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
 
     private fun options(a: WebApp) {
-        val items = arrayOf("Open", "Rename…", "Pointer: " + (if (a.cursor) "On" else "Off"), "Layout: " + (if (a.desktop) "Desktop" else "Mobile"), "Refresh name and icon", "Remove")
+        val items = arrayOf("Open", "Rename…", "Pointer: " + (if (a.cursor) "On" else "Off"), "Layout: " + (if (a.desktop) "Desktop" else "Mobile"), "Privacy shield: " + (if (a.shield) Shield.state() else "Off"), "Refresh name and icon", "Remove")
         dlg().setTitle(a.name).setItems(items) { _, i ->
             when (i) {
                 0 -> open(a)
                 1 -> rename(a)
                 2 -> { a.cursor = !a.cursor; Apps.update(this, a); refresh(a.id) }
                 3 -> { a.desktop = !a.desktop; Apps.update(this, a); refresh(a.id) }
-                4 -> { addUrl(a.url, auto = true, keepId = a.id) }
-                5 -> dlg().setTitle("Remove ${a.name}?").setPositiveButton("Remove") { _, _ -> Apps.remove(this, a.id); refresh() }.setNegativeButton("Cancel", null).show()
+                4 -> { a.shield = !a.shield; Apps.update(this, a); refresh(a.id) }
+                5 -> { addUrl(a.url, auto = true, keepId = a.id) }
+                6 -> dlg().setTitle("Remove ${a.name}?").setPositiveButton("Remove") { _, _ -> Apps.remove(this, a.id); refresh() }.setNegativeButton("Cancel", null).show()
             }
         }.show()
     }
@@ -215,13 +170,14 @@ class MainActivity : Activity() {
     /** auto = save straight away (phone page, adb, refresh); otherwise show what was found first */
     private fun addUrl(input: String, auto: Boolean, keepId: String? = null, done: ((String) -> Unit)? = null) {
         if (input.isBlank()) { done?.invoke("Nothing to add"); return }
+        if (Fetcher.webUrl(input) == null) { val m = "That doesn't look like a web address"; Toast.makeText(this, m, Toast.LENGTH_LONG).show(); done?.invoke(m); return }
         val wait = dlg().setTitle("Reading the site…").setMessage(Fetcher.normalize(input) + "\n\nSome sites make the page prove it is a browser first, this can take up to half a minute.").setCancelable(true).show()
         Fetcher.discover(this, input) { draft, err ->
             wait.dismiss()
             val old = keepId?.let { Apps.get(this, it) }
             fun save(d: Draft, note: String) {
-                if (old != null) { d.app.cursor = old.cursor; d.app.desktop = old.desktop; d.app.zoom = old.zoom }
-                val fa = if (keepId != null) WebApp(keepId, d.app.name, old?.url ?: d.app.url, d.app.scope, d.app.color, d.app.cursor, d.app.desktop, d.app.zoom) else d.app
+                if (old != null) { d.app.cursor = old.cursor; d.app.desktop = old.desktop; d.app.zoom = old.zoom; d.app.shield = old.shield }
+                val fa = if (keepId != null) WebApp(keepId, d.app.name, old?.url ?: d.app.url, d.app.scope, d.app.color, d.app.cursor, d.app.desktop, d.app.zoom, d.app.shield) else d.app
                 Apps.add(this, fa, d.icon); refresh(fa.id)
                 val m = "Added ${fa.name} ($note)"
                 Toast.makeText(this, m, Toast.LENGTH_SHORT).show(); done?.invoke(m)
@@ -239,8 +195,8 @@ class MainActivity : Activity() {
             }
             if (auto) save(draft, (if (draft.viaManifest) "web app manifest" else "page info") + ", icon: ${draft.iconFrom}")
             else {
-                if (old != null) { draft.app.cursor = old.cursor; draft.app.desktop = old.desktop; draft.app.zoom = old.zoom }
-                preview(draft, if (keepId != null) WebApp(keepId, draft.app.name, old?.url ?: draft.app.url, draft.app.scope, draft.app.color, draft.app.cursor, draft.app.desktop, draft.app.zoom) else draft.app)
+                if (old != null) { draft.app.cursor = old.cursor; draft.app.desktop = old.desktop; draft.app.zoom = old.zoom; draft.app.shield = old.shield }
+                preview(draft, if (keepId != null) WebApp(keepId, draft.app.name, old?.url ?: draft.app.url, draft.app.scope, draft.app.color, draft.app.cursor, draft.app.desktop, draft.app.zoom, draft.app.shield) else draft.app)
                 done?.invoke("ok")
             }
         }

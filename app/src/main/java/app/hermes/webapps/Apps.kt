@@ -22,15 +22,16 @@ class WebApp(
     var color: Int,           // theme colour: splash + tile
     var cursor: Boolean = true,    // D-pad moves a mouse pointer
     var desktop: Boolean = true,   // desktop layout (false = mobile layout)
-    var zoom: Int = 100
+    var zoom: Int = 100,
+    var shield: Boolean = true     // block ads, trackers, pop-ups and third-party cookies
 ) {
     fun toJson() = JSONObject().put("id", id).put("name", name).put("url", url).put("scope", scope)
-        .put("color", color).put("cursor", cursor).put("desktop", desktop).put("zoom", zoom)
+        .put("color", color).put("cursor", cursor).put("desktop", desktop).put("zoom", zoom).put("shield", shield)
 
     companion object {
         fun from(o: JSONObject) = WebApp(
             o.getString("id"), o.getString("name"), o.getString("url"), o.optString("scope", ""),
-            o.optInt("color", 0xFF203050.toInt()), o.optBoolean("cursor", true), o.optBoolean("desktop", true), o.optInt("zoom", 100)
+            o.optInt("color", 0xFF203050.toInt()), o.optBoolean("cursor", true), o.optBoolean("desktop", true), o.optInt("zoom", 100), o.optBoolean("shield", true)
         )
     }
 }
@@ -77,18 +78,19 @@ object Apps {
     }
 }
 
-/** Lets Aurora (or any launcher) list the web apps and read their icons. Read-only. */
+/** Lets Aurora (or any launcher) list the web apps and read their icons. Read-only, and without the links: a saved link can hold a key. */
 class WebAppsProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, sort: String?): Cursor {
-        val c = MatrixCursor(arrayOf("id", "name", "url", "color"))
-        for (a in Apps.all(context!!)) c.addRow(arrayOf(a.id, a.name, a.url, a.color))
+        val c = MatrixCursor(arrayOf("id", "name", "color"))
+        for (a in Apps.all(context!!)) c.addRow(arrayOf(a.id, a.name, a.color))
         return c
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val id = uri.lastPathSegment ?: return null
+        if (Apps.get(context!!, id) == null) return null
         val f = Apps.iconFile(context!!, id)
         if (!f.exists()) return null
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
